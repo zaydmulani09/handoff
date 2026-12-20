@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install nginx
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx
+          sudo systemctl stop nginx || true
+      - name: Allow ptrace
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: Format and lint
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets
+      - name: Build
+        run: cargo build --release --all-targets
+      - name: Integration tests
+        run: sudo -E env "PATH=$PATH" HANDOFF_TEST_STRICT=1 cargo test --release -- --test-threads=1 --nocapture

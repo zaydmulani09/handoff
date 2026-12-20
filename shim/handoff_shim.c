@@ -20,6 +20,7 @@ struct inherited {
 };
 
 static struct inherited lst[MAXL];
+static int claimed[MAXL];
 static int nlst;
 static int notify_fd = -1;
 static int ready;
@@ -125,15 +126,17 @@ static int find(const struct sockaddr *a, socklen_t len)
     if (a->sa_family != AF_INET && a->sa_family != AF_INET6)
         return -1;
     int port = port_of(a);
-    for (int i = 0; i < nlst; i++) {
-        const struct sockaddr *b = (const struct sockaddr *)&lst[i].addr;
-        if (port_of(b) == port && same_addr(a, b))
-            return i;
-    }
-    for (int i = 0; i < nlst; i++) {
-        const struct sockaddr *b = (const struct sockaddr *)&lst[i].addr;
-        if (port_of(b) == port && is_any(a) && is_any(b))
-            return i;
+    for (int pass = 0; pass < 4; pass++) {
+        for (int i = 0; i < nlst; i++) {
+            const struct sockaddr *b = (const struct sockaddr *)&lst[i].addr;
+            if (port_of(b) != port)
+                continue;
+            if ((pass & 1) == 0 && claimed[i])
+                continue;
+            int ok = pass < 2 ? same_addr(a, b) : (is_any(a) && is_any(b));
+            if (ok)
+                return i;
+        }
     }
     return -1;
 }
@@ -161,6 +164,7 @@ int bind(int fd, const struct sockaddr *a, socklen_t len)
         return real_bind(fd, a, len);
     if (fdfl >= 0 && (fdfl & FD_CLOEXEC))
         fcntl(fd, F_SETFD, FD_CLOEXEC);
+    claimed[i] = 1;
     char msg[96];
     snprintf(msg, sizeof(msg), "B %lu %d %d", lst[i].ino, fl >= 0 && (fl & O_NONBLOCK) ? 1 : 0, (int)getpid());
     send_note(msg);

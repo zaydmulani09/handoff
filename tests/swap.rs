@@ -705,3 +705,21 @@ fn list_shows_listeners() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("127.0.0.1:21013"), "{}", text);
 }
+
+#[test]
+fn reuseport_socket_group() {
+    let Some(_g) = guard() else { return };
+    let script = root()
+        .join("tests/servers/reuseport_server.py")
+        .to_string_lossy()
+        .to_string();
+    let mut old = Proc::spawn(Command::new("python3").args([&script, "v1", "21015"]));
+    let cmd: Vec<String> = vec![
+        "python3".into(),
+        script.clone(),
+        "v2".into(),
+        "21015".into(),
+    ];
+    let (l, _pf) = swap_under_load(&["127.0.0.1:21015"], &mut old, &cmd, &[], "v1", 6.0);
+    assert_clean_switch(&l, "v1", "v2");
+}

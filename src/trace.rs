@@ -228,7 +228,8 @@ impl Tracer {
                     if let Some(addr) = crate::procfs::read_mem(tid, regs.rsi, len)
                         .and_then(|b| sys::parse_sockaddr(&b))
                     {
-                        if let Some(index) = sys::find_listener(&addr, &self.addrs) {
+                        let taken: HashSet<usize> = self.claimed.values().copied().collect();
+                        if let Some(index) = sys::find_listener(&addr, &self.addrs, &taken) {
                             regs.orig_rax = NR_DUP2;
                             regs.rdi = self.child_fds[index] as u64;
                             regs.rsi = fd;

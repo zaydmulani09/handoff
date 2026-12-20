@@ -214,11 +214,19 @@ pub fn addr_matches_loose(want: &std::net::SocketAddr, have: &std::net::SocketAd
     want.port() == have.port() && want.ip().is_unspecified() && have.ip().is_unspecified()
 }
 
-pub fn find_listener(want: &std::net::SocketAddr, list: &[std::net::SocketAddr]) -> Option<usize> {
-    if let Some(i) = list.iter().position(|h| addr_matches(want, h)) {
-        return Some(i);
-    }
-    list.iter().position(|h| addr_matches_loose(want, h))
+pub fn find_listener(
+    want: &std::net::SocketAddr,
+    list: &[std::net::SocketAddr],
+    taken: &std::collections::HashSet<usize>,
+) -> Option<usize> {
+    let exact = |i: &usize| addr_matches(want, &list[*i]);
+    let loose = |i: &usize| addr_matches_loose(want, &list[*i]);
+    let all = 0..list.len();
+    all.clone()
+        .find(|i| !taken.contains(i) && exact(i))
+        .or_else(|| all.clone().find(exact))
+        .or_else(|| all.clone().find(|i| !taken.contains(i) && loose(i)))
+        .or_else(|| all.clone().find(loose))
 }
 
 fn raw_name(fd: RawFd, peer: bool) -> Option<std::net::SocketAddr> {
