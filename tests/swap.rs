@@ -736,14 +736,55 @@ fn nginx_daemon_mode_both_sides() {
         return;
     }
     let d = nginx_dir_mode("nginx-daemon", 21016, true);
-    let st = Command::new("nginx").args(["-p", &d, "-c", &format!("{}/v1.conf", d)]).status().unwrap();
+    let st = Command::new("nginx")
+        .args(["-p", &d, "-c", &format!("{}/v1.conf", d)])
+        .status()
+        .unwrap();
     assert!(st.success());
     thread::sleep(Duration::from_millis(300));
-    let pid: i32 = std::fs::read_to_string(format!("{}/v1.pid", d)).unwrap().trim().parse().unwrap();
+    let pid: i32 = std::fs::read_to_string(format!("{}/v1.pid", d))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let mut old = Proc { child: None, pid };
-    let cmd: Vec<String> = vec!["nginx".into(), "-p".into(), d.clone(), "-c".into(), format!("{}/v2.conf", d)];
+    let cmd: Vec<String> = vec![
+        "nginx".into(),
+        "-p".into(),
+        d.clone(),
+        "-c".into(),
+        format!("{}/v2.conf", d),
+    ];
     let (l, pf) = swap_under_load(&["127.0.0.1:21016"], &mut old, &cmd, &[], "v1", 6.0);
     assert_clean_switch(&l, "v1", "v2");
-    let v2: i32 = std::fs::read_to_string(format!("{}/v2.pid", d)).unwrap().trim().parse().unwrap();
-    assert_eq!(pf.pid(), v2, "pid file should name the daemonized nginx master");
+    let v2: i32 = std::fs::read_to_string(format!("{}/v2.pid", d))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        pf.pid(),
+        v2,
+        "pid file should name the daemonized nginx master"
+    );
+}
+
+#[test]
+fn static_c_server_with_threads_blocked_in_accept() {
+    let Some(_g) = guard() else { return };
+    let bin = tmp("cserver");
+    let st = Command::new("cc")
+        .args(["-static", "-O2", "-pthread", "-o"])
+        .arg(&bin)
+        .arg(root().join("tests/servers/c_server.c"))
+        .status()
+        .unwrap();
+    if !st.success() && skip("cannot build a static C binary") {
+        return;
+    }
+    let b = bin.to_string_lossy().to_string();
+    let mut old = Proc::spawn(Command::new(&b).args(["v1", "21017", "4"]));
+    let cmd: Vec<String> = vec![b.clone(), "v2".into(), "21017".into(), "4".into()];
+    let (l, _pf) = swap_under_load(&["127.0.0.1:21017"], &mut old, &cmd, &[], "v1", 6.0);
+    assert_clean_switch(&l, "v1", "v2");
 }

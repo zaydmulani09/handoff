@@ -8,6 +8,7 @@ RUNS=${RUNS:-5}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 (cd tests/servers/go_server && CGO_ENABLED=0 go build -o "$WORK/goserver" .)
+cc -static -O2 -pthread -o "$WORK/cserver" tests/servers/c_server.c
 
 nginx_conf() {
   for v in v1 v2; do
@@ -37,6 +38,7 @@ cmd_for() {
     python) echo "python3 tests/servers/py_server.py $ver 0.0.0.0:$port" ;;
     node) echo "node tests/servers/node_server.js $ver $port" ;;
     go) echo "$WORK/goserver $ver :$port" ;;
+    c) echo "$WORK/cserver $ver $port 4" ;;
     nginx) echo "nginx -p $WORK -c $WORK/$ver.conf" ;;
   esac
 }
@@ -82,14 +84,15 @@ one() {
   sleep 0.5
   pkill -f "tests/servers/py_server.py" 2>/dev/null
   pkill -f "$WORK/goserver" 2>/dev/null
+  pkill -f "$WORK/cserver" 2>/dev/null
   pkill -f "nginx -p $WORK" 2>/dev/null
   sleep 0.3
 }
 
 echo "server mode requests failed ready max_pause total"
 port=23000
-for kind in python node go nginx; do
-  command -v "${kind/python/python3}" >/dev/null 2>&1 || [ "$kind" = go ] || continue
+for kind in python node go c nginx; do
+  command -v "${kind/python/python3}" >/dev/null 2>&1 || [ "$kind" = go ] || [ "$kind" = c ] || continue
   for mode in restart handoff; do
     for _ in $(seq 1 "$RUNS"); do
       port=$((port + 1))

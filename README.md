@@ -127,14 +127,16 @@ Each row is 5 runs on a 4 vCPU VM (Linux 6.18). 8 client threads open a new conn
 
 | Server | Method | Requests | Failed | Ready | Pause |
 |---|---|---:|---:|---|---|
-| Python `ThreadingHTTPServer` | plain restart | 49,366 | 292 | | |
-| Python `ThreadingHTTPServer` | handoff (preload) | 50,538 | **0** | 165 to 842 ms | 0.70 to 1.82 ms |
-| Node 22 `http` | plain restart | 438,507 | 905 | | |
-| Node 22 `http` | handoff (preload) | 478,460 | **0** | 246 to 353 ms | 0.48 to 0.98 ms |
-| Go `net/http`, static binary | plain restart | 1,015,302 | 6,745 | | |
-| Go `net/http`, static binary | handoff (ptrace) | 1,137,080 | **0** | 85 to 188 ms | 2.01 to 3.93 ms |
-| nginx 1.24, 2 workers, new config | plain restart | 1,999,944 | 21,334 | | |
-| nginx 1.24, 2 workers, new config | handoff (preload) | 2,033,585 | **0** | 80 to 184 ms | 0.69 to 2.77 ms |
+| Python `ThreadingHTTPServer` | plain restart | 52,188 | 884 | | |
+| Python `ThreadingHTTPServer` | handoff (preload) | 49,244 | **0** | 177 to 539 ms | 0.58 to 1.33 ms |
+| Node 22 `http` | plain restart | 419,541 | 468 | | |
+| Node 22 `http` | handoff (preload) | 416,271 | **0** | 253 to 380 ms | 0.69 to 1.26 ms |
+| Go `net/http`, static binary | plain restart | 917,502 | 12,506 | | |
+| Go `net/http`, static binary | handoff (ptrace) | 1,066,433 | **0** | 119 to 258 ms | 1.58 to 2.24 ms |
+| C, static glibc, 4 threads in blocking `accept()` | plain restart | 2,304,371 | 23,296 | | |
+| C, static glibc, 4 threads in blocking `accept()` | handoff (ptrace) | 2,434,690 | **0** | 107 to 180 ms | 0.94 to 2.28 ms |
+| nginx 1.24, 2 workers, new config | plain restart | 2,262,732 | 31,021 | | |
+| nginx 1.24, 2 workers, new config | handoff (preload) | 2,017,960 | **0** | 81 to 119 ms | 0.54 to 1.84 ms |
 
 Other results from the integration tests on the same machine:
 
@@ -156,7 +158,7 @@ The tests in [tests/swap.rs](tests/swap.rs) run real servers under real load ([e
 - Node `http` server, same checks.
 - A plain restart baseline that must show connection refused errors, so the load test is known to catch failures.
 - A long-lived connection that must finish on the old process while new requests already reach the new one, and a drain timeout that must cut a 30 second request off after 1 second.
-- A static Go binary through the ptrace path.
+- A static Go binary through the ptrace path, and a static C server whose threads sit in blocking `accept()`.
 - Two listeners at once (IPv4 and IPv6; on a machine without IPv6 it uses two IPv4 addresses).
 - A server with two `SO_REUSEPORT` sockets on the same port.
 - Three versions in a row (v1 to v2 to v3).
@@ -176,7 +178,7 @@ Set `HANDOFF_TEST_STRICT=1` to make missing tools (nginx, node, go, IPv6) fail t
 - **Keep-alive.** Idle keep-alive connections belong to the old process. Without `--drain-signal` they are closed when the old process is stopped after `--drain-timeout`, and clients have to retry.
 - **Supervisors.** If the old process was started by systemd, Docker, supervisord or similar, that supervisor will see its child exit. It may restart it (which will fail to bind) or mark the service as failed, and it will not know about the new process. handoff is meant for servers that are not under a supervisor that can do this job, or for moments when you cannot change how a server was started.
 - **Pid files and the environment.** The new process has a new pid. Programs that delete their pid file on exit (nginx does) will delete the new one if both versions use the same path. `LD_PRELOAD` stays in the new process's environment; child programs it starts load the library too, which does nothing unless they bind one of the handed-over addresses.
-- **The old process is paused briefly.** Every thread of the old process is stopped while the syscalls run, 0.17 to 3.93 ms in the runs shown here. A thread interrupted in `epoll_wait` gets EINTR, which event loops already handle.
+- **The old process is paused briefly.** Every thread of the old process is stopped while the syscalls run, 0.17 to 2.28 ms in the runs shown here; the highest seen across all test runs was 5.4 ms. A thread interrupted in `epoll_wait` gets EINTR, which event loops already handle.
 
 ## Compared with existing tools
 
