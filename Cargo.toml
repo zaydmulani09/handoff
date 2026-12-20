@@ -1,0 +1,16 @@
+[package]
+name = "handoff"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-downtime upgrade of a running server that was never set up for it"
+build = "build.rs"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
