@@ -529,13 +529,49 @@ fn reap(pid: i32) -> Option<i32> {
     None
 }
 
+fn descendants() -> Vec<i32> {
+    let me = std::process::id() as i32;
+    procfs::tree(&[me])
+        .into_iter()
+        .filter(|p| *p != me)
+        .collect()
+}
+
+fn reap_all(child: i32, status: &mut Option<i32>) {
+    loop {
+        let mut st = 0;
+        let r = unsafe { libc::waitpid(-1, &mut st, libc::WNOHANG | libc::__WALL) };
+        if r <= 0 {
+            return;
+        }
+        if r == child && (libc::WIFEXITED(st) || libc::WIFSIGNALED(st)) {
+            *status = Some(if libc::WIFEXITED(st) {
+                libc::WEXITSTATUS(st)
+            } else {
+                128 + libc::WTERMSIG(st)
+            });
+        }
+    }
+}
+
+fn holding(pids: &[i32], inodes: &HashSet<u64>) -> Vec<i32> {
+    pids.iter()
+        .copied()
+        .filter(|p| {
+            procfs::socket_fds(*p)
+                .iter()
+                .any(|(_, i)| inodes.contains(i))
+        })
+        .collect()
+}
+
 fn abort_new(child: i32, why: String) -> ! {
     sys::kill(-child, libc::SIGKILL);
-    sys::kill(child, libc::SIGKILL);
-    let mut st = 0;
-    unsafe {
-        libc::waitpid(child, &mut st, libc::__WALL);
+    for p in descendants() {
+        sys::kill(p, libc::SIGKILL);
     }
+    let mut st = 0;
+    unsafe { while libc::waitpid(-1, &mut st, libc::__WALL) > 0 {} }
     die(format!(
         "{}; stopped the new process, the old one was not touched",
         why
@@ -748,6 +784,9 @@ fn run(o: Opts) {
         stderr: err_fd,
         trace: via == Via::Ptrace,
     };
+    unsafe {
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    }
     let child =
         spawn::spawn(&spec).unwrap_or_else(|e| die(format!("cannot start {}: {}", o.cmd[0], e)));
     sys::close(pair[1]);
@@ -755,15 +794,6 @@ fn run(o: Opts) {
     closing.dedup();
     for fd in closing {
         sys::close(fd);
-    }
-    if let Some(p) = &o.pid_file {
-        if let Err(e) = std::fs::write(p, format!("{}\n", child)) {
-            say(format!(
-                "warning: cannot write pid file {}: {}",
-                p.display(),
-                e
-            ));
-        }
     }
     let mode_name = match via {
         Via::Preload => "preload",
@@ -795,10 +825,10 @@ fn run(o: Opts) {
         let mut notes = Vec::new();
         match tr.run(deadline, &mut notes) {
             Ok(trace::Outcome::Done) => {}
-            Ok(trace::Outcome::Exited(code)) => die(format!(
-                "new process exited with status {} before accepting; the old one was not touched",
-                code
-            )),
+            Ok(trace::Outcome::Exited(code)) => abort_new(
+                child,
+                format!("new process exited with status {} before accepting", code),
+            ),
             Err(e) => abort_new(child, format!("tracing the new process failed: {}", e)),
         }
         for note in notes {
@@ -818,6 +848,7 @@ fn run(o: Opts) {
     }
 
     let listener_map: HashMap<u64, SocketAddr> = ls.iter().map(|l| (l.inode, l.addr)).collect();
+    let mut root_status: Option<i32> = None;
     let ino_index: HashMap<u64, usize> = ls.iter().enumerate().map(|(i, l)| (l.inode, i)).collect();
     let mut last_watch = Instant::now() - Duration::from_secs(1);
     let grace = Duration::from_secs(3);
@@ -852,11 +883,15 @@ fn run(o: Opts) {
                 _ => {}
             }
         }
-        if let Some(code) = reap(child) {
-            die(format!(
-                "new process exited with status {} before accepting; the old one was not touched",
-                code
-            ));
+        reap_all(child, &mut root_status);
+        if let Some(code) = root_status {
+            let left = holding(&descendants(), &inodes);
+            if code != 0 || left.is_empty() {
+                abort_new(
+                    child,
+                    format!("new process exited with status {} before accepting", code),
+                );
+            }
         }
         let mut ready = false;
         if o.ready == ReadyMode::Listen && listening.len() == n {
@@ -867,7 +902,7 @@ fn run(o: Opts) {
             && o.ready != ReadyMode::Listen
         {
             last_watch = Instant::now();
-            let w = ready::watched(&[child], &listener_map);
+            let w = ready::watched(&descendants(), &listener_map);
             if w.len() == inodes.len() {
                 ready = true;
             } else if o.ready == ReadyMode::Auto {
@@ -894,16 +929,45 @@ fn run(o: Opts) {
         std::thread::sleep(Duration::from_millis(2));
     }
     sys::close(pair[0]);
+    let inode_addrs: Vec<(u64, SocketAddr)> = ls.iter().map(|l| (l.inode, l.addr)).collect();
+    let new_list = descendants();
+    let new_tree: HashSet<i32> = new_list.iter().copied().collect();
+    let me = std::process::id() as i32;
+    let main_pid = if root_status.is_none() {
+        child
+    } else {
+        let h = holding(&new_list, &inodes);
+        h.iter()
+            .copied()
+            .find(|p| procfs::ppid(*p) == Some(me))
+            .or_else(|| h.first().copied())
+            .unwrap_or(child)
+    };
+    if main_pid != child {
+        say(format!(
+            "pid {} exited after starting pid {} ({}), which owns the sockets now",
+            child,
+            main_pid,
+            procfs::comm(main_pid)
+        ));
+    }
     let t_ready = t0.elapsed();
     say(format!(
         "pid {} is accepting on {} ({} after start)",
-        child,
+        main_pid,
         names.join(", "),
         ms(t_ready)
     ));
 
-    let inode_addrs: Vec<(u64, SocketAddr)> = ls.iter().map(|l| (l.inode, l.addr)).collect();
-    let new_tree: HashSet<i32> = procfs::tree(&[child]).into_iter().collect();
+    if let Some(p) = &o.pid_file {
+        if let Err(e) = std::fs::write(p, format!("{}\n", main_pid)) {
+            say(format!(
+                "warning: cannot write pid file {}: {}",
+                p.display(),
+                e
+            ));
+        }
+    }
     let mut old_set: Vec<i32> = Vec::new();
     for p in procfs::tree(&initial) {
         if new_tree.contains(&p) || p == std::process::id() as i32 {
@@ -1040,12 +1104,16 @@ fn run(o: Opts) {
         }
     }
     sys::close(pidfd);
-    say(format!("done in {}, new pid {}", ms(t0.elapsed()), child));
+    say(format!(
+        "done in {}, new pid {}",
+        ms(t0.elapsed()),
+        main_pid
+    ));
     if !cut_ok {
         exit(3);
     }
     if o.wait {
-        wait_foreground(child);
+        wait_foreground(main_pid);
     }
 }
 

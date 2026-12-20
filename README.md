@@ -96,6 +96,7 @@ A few things worth knowing:
 
 - The new command is not changed in any way. It is started with the same arguments it would get on a normal start and it calls `bind()` and `listen()` as usual.
 - By default the new process writes its output wherever the old one did (handoff copies the old process's stdout and stderr), runs in its own session and keeps running after handoff exits. Use `--wait` to keep handoff in the foreground and forward signals to it.
+- If the new command daemonizes (forks and exits, like nginx with `daemon on`), handoff follows the process that ends up holding the sockets. It marks itself as a child subreaper, so the daemon stays in its process tree while it waits, and `--pid-file` gets the daemon's pid.
 - If the new process exits, or is not accepting within `--ready-timeout`, handoff kills it and leaves the old process exactly as it was. Nothing in the old process is touched until the new one is accepting.
 - For nginx and other servers that close idle keep-alive connections on a graceful shutdown signal, pass `--drain-signal QUIT` (or whatever that server uses). Otherwise keep-alive clients stay on the old process until it closes them or `--drain-timeout` runs out.
 
@@ -151,7 +152,7 @@ sudo cargo test --release -- --test-threads=1
 The tests in [tests/swap.rs](tests/swap.rs) run real servers under real load ([examples/loadgen.rs](examples/loadgen.rs), which counts every failed or truncated response and which version answered):
 
 - Python `http.server` swapped under load: 0 failed requests, responses move from v1 to v2 and stay there.
-- nginx with an old and a new config, same checks, plus a keep-alive variant with `--drain-signal QUIT`.
+- nginx with an old and a new config, same checks, plus a keep-alive variant with `--drain-signal QUIT` and a variant where both versions run with `daemon on`.
 - Node `http` server, same checks.
 - A plain restart baseline that must show connection refused errors, so the load test is known to catch failures.
 - A long-lived connection that must finish on the old process while new requests already reach the new one, and a drain timeout that must cut a 30 second request off after 1 second.
@@ -168,7 +169,7 @@ Set `HANDOFF_TEST_STRICT=1` to make missing tools (nginx, node, go, IPv6) fail t
 
 - **Linux on x86_64 only.** Syscall injection and the bind tracer use x86_64 registers and syscall numbers. `pidfd_getfd` needs kernel 5.6 or newer.
 - **Permissions.** Root, or the same user as the server with `kernel.yama.ptrace_scope=0`. With `ptrace_scope` at 1 a non-root handoff cannot attach to the old process. ptrace is not allowed at all at `ptrace_scope` 3, and a seccomp filter in the old process that blocks the injected syscalls makes the cutover fail for that process: handoff warns, the old process keeps accepting next to the new one until it is stopped, and handoff exits with status 3.
-- **Static binaries and raw syscalls.** `LD_PRELOAD` does nothing for static binaries or for programs that call `bind` without going through libc. `--via auto` sends static binaries and Go programs to the ptrace path. A dynamic binary that makes raw syscalls for networking (for example Rust code using rustix's raw backend) needs `--via ptrace`. Listeners created through io_uring are not intercepted by either path.
+- **Static binaries and raw syscalls.** `LD_PRELOAD` does nothing for static binaries or for programs that call `bind` without going through libc. `--via auto` sends static binaries and Go programs to the ptrace path. A dynamic binary that makes raw syscalls for networking (for example Rust code using rustix's raw backend) needs `--via ptrace`. Listeners created through io_uring are not intercepted by either path. The ptrace path follows threads but not forked children, so a static binary that forks before it binds is not supported.
 - **Servers that bind in other ways.** The new process has to bind the same address and port as the old one, or a wildcard address on the same port. If it binds somewhere else, `bind` fails with EADDRINUSE as it would anyway, the new process usually exits, and handoff leaves the old one running. A server that opens several `SO_REUSEPORT` sockets on one port gets one inherited socket per bind, in order; if the new version opens fewer sockets than the old one, handoff waits for the missing ones and gives up after `--ready-timeout` (use `--only` to hand over fewer). Only TCP listeners are handed over; UDP and Unix sockets are not.
 - **Readiness.** handoff sees epoll, blocking `accept`, `poll` and `select`. A server that accepts through io_uring is not seen waiting; after it has called `listen()` handoff waits 3 seconds and goes ahead.
 - **State does not move.** Only the listening sockets move. Established connections stay with the old process until they finish. In-memory sessions, caches and websocket state are not transferred, and TLS session ticket keys are only shared if both versions load them from the same place, so some clients do a full handshake on their next connection.

@@ -364,14 +364,19 @@ fn python_http_server_under_load() {
 }
 
 fn nginx_dir(name: &str, port: u16) -> String {
+    nginx_dir_mode(name, port, false)
+}
+
+fn nginx_dir_mode(name: &str, port: u16, daemon: bool) -> String {
     let dir = tmp(name);
     std::fs::create_dir_all(&dir).unwrap();
     for v in ["v1", "v2"] {
         let conf = format!(
-            "daemon off;\nmaster_process on;\nworker_processes 2;\npid {d}/{v}.pid;\nerror_log {d}/{v}.err info;\nevents {{ worker_connections 1024; }}\nhttp {{\n  access_log off;\n  keepalive_requests 1000000;\n  client_body_temp_path {d}/t{v};\n  proxy_temp_path {d}/t{v};\n  fastcgi_temp_path {d}/t{v};\n  uwsgi_temp_path {d}/t{v};\n  scgi_temp_path {d}/t{v};\n  server {{\n    listen {p};\n    location / {{ return 200 \"{v}\\n\"; }}\n  }}\n}}\n",
+            "daemon {dm};\nmaster_process on;\nworker_processes 2;\npid {d}/{v}.pid;\nerror_log {d}/{v}.err info;\nevents {{ worker_connections 1024; }}\nhttp {{\n  access_log off;\n  keepalive_requests 1000000;\n  client_body_temp_path {d}/t{v};\n  proxy_temp_path {d}/t{v};\n  fastcgi_temp_path {d}/t{v};\n  uwsgi_temp_path {d}/t{v};\n  scgi_temp_path {d}/t{v};\n  server {{\n    listen {p};\n    location / {{ return 200 \"{v}\\n\"; }}\n  }}\n}}\n",
             d = dir.display(),
             v = v,
-            p = port
+            p = port,
+            dm = if daemon { "on" } else { "off" }
         );
         std::fs::write(dir.join(format!("{}.conf", v)), conf).unwrap();
     }
@@ -722,4 +727,23 @@ fn reuseport_socket_group() {
     ];
     let (l, _pf) = swap_under_load(&["127.0.0.1:21015"], &mut old, &cmd, &[], "v1", 6.0);
     assert_clean_switch(&l, "v1", "v2");
+}
+
+#[test]
+fn nginx_daemon_mode_both_sides() {
+    let Some(_g) = guard() else { return };
+    if !have("nginx") && skip("nginx not installed") {
+        return;
+    }
+    let d = nginx_dir_mode("nginx-daemon", 21016, true);
+    let st = Command::new("nginx").args(["-p", &d, "-c", &format!("{}/v1.conf", d)]).status().unwrap();
+    assert!(st.success());
+    thread::sleep(Duration::from_millis(300));
+    let pid: i32 = std::fs::read_to_string(format!("{}/v1.pid", d)).unwrap().trim().parse().unwrap();
+    let mut old = Proc { child: None, pid };
+    let cmd: Vec<String> = vec!["nginx".into(), "-p".into(), d.clone(), "-c".into(), format!("{}/v2.conf", d)];
+    let (l, pf) = swap_under_load(&["127.0.0.1:21016"], &mut old, &cmd, &[], "v1", 6.0);
+    assert_clean_switch(&l, "v1", "v2");
+    let v2: i32 = std::fs::read_to_string(format!("{}/v2.pid", d)).unwrap().trim().parse().unwrap();
+    assert_eq!(pf.pid(), v2, "pid file should name the daemonized nginx master");
 }
