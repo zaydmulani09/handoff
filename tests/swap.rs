@@ -770,6 +770,38 @@ fn nginx_daemon_mode_both_sides() {
 }
 
 #[test]
+fn launcher_exits_after_daemon_is_accepting() {
+    let Some(_g) = guard() else { return };
+    let addr = "127.0.0.1:21018";
+    let mut old = Proc::spawn(&mut py("v1", &["0.0.0.0:21018"]));
+    let daemon_pid = tmp("forking-daemon.pid");
+    let _daemon = Pidfile(daemon_pid.clone());
+    let cmd: Vec<String> = vec![
+        "python3".into(),
+        root()
+            .join("tests/servers/forking_server.py")
+            .to_string_lossy()
+            .into(),
+        "v2".into(),
+        "0.0.0.0:21018".into(),
+        daemon_pid.to_string_lossy().into(),
+        "1.0".into(),
+    ];
+    let (l, pf) = swap_under_load(&[addr], &mut old, &cmd, &[], "v1", 6.0);
+    assert_clean_switch(&l, "v1", "v2");
+    let d: i32 = std::fs::read_to_string(&daemon_pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        pf.pid(),
+        d,
+        "pid file should name the daemon, not the launcher"
+    );
+}
+
+#[test]
 fn static_c_server_with_threads_blocked_in_accept() {
     let Some(_g) = guard() else { return };
     let bin = tmp("cserver");

@@ -565,6 +565,38 @@ fn holding(pids: &[i32], inodes: &HashSet<u64>) -> Vec<i32> {
         .collect()
 }
 
+fn pick_main(child: i32, root_status: Option<i32>, list: &[i32], inodes: &HashSet<u64>) -> i32 {
+    if root_status.is_none() {
+        return child;
+    }
+    let me = std::process::id() as i32;
+    let h = holding(list, inodes);
+    h.iter()
+        .copied()
+        .find(|p| procfs::ppid(*p) == Some(me))
+        .or_else(|| h.first().copied())
+        .unwrap_or(child)
+}
+
+fn settle_main(child: i32, root_status: &mut Option<i32>, inodes: &HashSet<u64>) -> i32 {
+    reap_all(child, root_status);
+    if root_status.is_none() {
+        let sid = procfs::session(child);
+        let daemons: Vec<i32> = holding(&descendants(), inodes)
+            .into_iter()
+            .filter(|p| *p != child && procfs::session(*p) == Some(*p) && Some(*p) != sid)
+            .collect();
+        if !daemons.is_empty() {
+            let end = Instant::now() + Duration::from_secs(5);
+            while root_status.is_none() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+                reap_all(child, root_status);
+            }
+        }
+    }
+    pick_main(child, *root_status, &descendants(), inodes)
+}
+
 fn abort_new(child: i32, why: String) -> ! {
     sys::kill(-child, libc::SIGKILL);
     for p in descendants() {
@@ -932,17 +964,8 @@ fn run(o: Opts) {
     let inode_addrs: Vec<(u64, SocketAddr)> = ls.iter().map(|l| (l.inode, l.addr)).collect();
     let new_list = descendants();
     let new_tree: HashSet<i32> = new_list.iter().copied().collect();
-    let me = std::process::id() as i32;
-    let main_pid = if root_status.is_none() {
-        child
-    } else {
-        let h = holding(&new_list, &inodes);
-        h.iter()
-            .copied()
-            .find(|p| procfs::ppid(*p) == Some(me))
-            .or_else(|| h.first().copied())
-            .unwrap_or(child)
-    };
+    reap_all(child, &mut root_status);
+    let mut main_pid = pick_main(child, root_status, &new_list, &inodes);
     if main_pid != child {
         say(format!(
             "pid {} exited after starting pid {} ({}), which owns the sockets now",
@@ -959,15 +982,6 @@ fn run(o: Opts) {
         ms(t_ready)
     ));
 
-    if let Some(p) = &o.pid_file {
-        if let Err(e) = std::fs::write(p, format!("{}\n", main_pid)) {
-            say(format!(
-                "warning: cannot write pid file {}: {}",
-                p.display(),
-                e
-            ));
-        }
-    }
     let mut old_set: Vec<i32> = Vec::new();
     for p in procfs::tree(&initial) {
         if new_tree.contains(&p) || p == std::process::id() as i32 {
@@ -1104,6 +1118,27 @@ fn run(o: Opts) {
         }
     }
     sys::close(pidfd);
+    if main_pid == child {
+        let settled = settle_main(child, &mut root_status, &inodes);
+        if settled != child {
+            say(format!(
+                "pid {} exited after starting pid {} ({}), which owns the sockets now",
+                child,
+                settled,
+                procfs::comm(settled)
+            ));
+            main_pid = settled;
+        }
+    }
+    if let Some(p) = &o.pid_file {
+        if let Err(e) = std::fs::write(p, format!("{}\n", main_pid)) {
+            say(format!(
+                "warning: cannot write pid file {}: {}",
+                p.display(),
+                e
+            ));
+        }
+    }
     say(format!(
         "done in {}, new pid {}",
         ms(t0.elapsed()),

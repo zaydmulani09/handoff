@@ -96,7 +96,7 @@ A few things worth knowing:
 
 - The new command is not changed in any way. It is started with the same arguments it would get on a normal start and it calls `bind()` and `listen()` as usual.
 - By default the new process writes its output wherever the old one did (handoff copies the old process's stdout and stderr), runs in its own session and keeps running after handoff exits. Use `--wait` to keep handoff in the foreground and forward signals to it.
-- If the new command daemonizes (forks and exits, like nginx with `daemon on`), handoff follows the process that ends up holding the sockets. It marks itself as a child subreaper, so the daemon stays in its process tree while it waits, and `--pid-file` gets the daemon's pid.
+- If the new command daemonizes (forks and exits, like nginx with `daemon on`), handoff follows the process that ends up holding the sockets. It marks itself as a child subreaper, so the daemon stays in its process tree while it waits, and `--pid-file` gets the daemon's pid. Some launchers only exit after the daemon is already accepting (the `Type=forking` convention). When a process that called `setsid()` holds the sockets while the process handoff started is still running, handoff waits up to 5 seconds for the launcher to exit before it decides which pid to report, and it writes the pid file only at the end.
 - If the new process exits, or is not accepting within `--ready-timeout`, handoff kills it and leaves the old process exactly as it was. Nothing in the old process is touched until the new one is accepting.
 - For nginx and other servers that close idle keep-alive connections on a graceful shutdown signal, pass `--drain-signal QUIT` (or whatever that server uses). Otherwise keep-alive clients stay on the old process until it closes them or `--drain-timeout` runs out.
 
@@ -161,6 +161,7 @@ The tests in [tests/swap.rs](tests/swap.rs) run real servers under real load ([e
 - A static Go binary through the ptrace path, and a static C server whose threads sit in blocking `accept()`.
 - Two listeners at once (IPv4 and IPv6; on a machine without IPv6 it uses two IPv4 addresses).
 - A server with two `SO_REUSEPORT` sockets on the same port.
+- A launcher that forks a `setsid()` daemon and exits only after the daemon is accepting: the pid file must name the daemon, not the launcher.
 - Three versions in a row (v1 to v2 to v3).
 - A new version that fails to start: handoff must exit with an error and the old server must keep serving with 0 failures.
 - A server that uses systemd socket activation, with `--via systemd`.

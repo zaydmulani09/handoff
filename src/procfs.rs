@@ -56,6 +56,12 @@ pub fn ppid(pid: i32) -> Option<i32> {
     it.next()?.parse().ok()
 }
 
+pub fn session(pid: i32) -> Option<i32> {
+    let s = fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+    let r = s.rfind(')')?;
+    s[r + 1..].split_whitespace().nth(3)?.parse().ok()
+}
+
 pub fn comm(pid: i32) -> String {
     fs::read_to_string(format!("/proc/{}/comm", pid))
         .map(|s| s.trim().to_string())
